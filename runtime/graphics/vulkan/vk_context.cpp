@@ -597,6 +597,10 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
     // VK_EXT_device_fault: GPU fault address / vendor report after DEVICE_LOST.
     const bool fault_ext = avail_set.count(VK_EXT_DEVICE_FAULT_EXTENSION_NAME) != 0;
     VkPhysicalDeviceFaultFeaturesEXT fault_feat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    // Vulkan games such as Tiny Glade request the EXT names even on Vulkan 1.3.
+    const bool game_eds_ext = game_vulkan_ && avail_set.count(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT game_eds{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
     const bool eds3_ext = avail_set.count(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) != 0;
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3_feat{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
@@ -621,6 +625,10 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
     if (fault_ext) {
         *query_tail = &fault_feat;
         query_tail = &fault_feat.pNext;
+    }
+    if (game_eds_ext) {
+        *query_tail = &game_eds;
+        query_tail = &game_eds.pNext;
     }
     if (eds3_ext) {
         *query_tail = &eds3_feat;
@@ -1032,6 +1040,15 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
     if (address_report_requested_) {
         MLR_LOGW(kTag, "Addresses of images for a GPU fault report: %s", address_report_ ? "on" : "not available (no bufferDeviceAddress)");
     }
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT en_game_eds{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    if (game_eds_ext && game_eds.extendedDynamicState) {
+        en_game_eds.extendedDynamicState = VK_TRUE;
+        *enable_tail = &en_game_eds;
+        enable_tail = &en_game_eds.pNext;
+        dev_exts.push_back(VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+        MLR_LOGI(kTag, "Vulkan direct: enabled VK_EXT_extended_dynamic_state");
+    }
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT en_eds3{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     if (eds3_ext && eds3_feat.extendedDynamicState3DepthClampEnable && feat2.features.depthClamp) {
@@ -1098,7 +1115,11 @@ bool VkContext::init(ANativeWindow* window, uint32_t width, uint32_t height, con
     // Not on Turnip: LoP 0.1.50 A/B on Adreno 825 (marker machlator_no_ubo_cbuffers, logs 111515 / 112256, same scene):
     // with UBOs the G-buffer cost 31 us/draw against 27, the depth prepass 8.1 against 7.0, the GPU frame 49.8 ms
     // against 45.8 (~1500 push-descriptor updates a frame), and render PSOs no longer took the GPL fast link.
-    if (ubo_cbuffers_requested_) {
+    const bool avoid_ubo = driver_is_qualcomm_ && driver && driver->no_ubo_device_id != 0 &&
+                           props.deviceID == driver->no_ubo_device_id && props.driverVersion == driver->no_ubo_driver_version;
+    if (ubo_cbuffers_requested_ && avoid_ubo) {
+        MLR_LOGI(kTag, "Constant buffers through device addresses for this game and Qualcomm driver");
+    } else if (ubo_cbuffers_requested_) {
         const bool pd_ext = avail_set.count(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) != 0;
         const bool layout_ok = vk12.uniformBufferStandardLayout == VK_TRUE || vk12.scalarBlockLayout == VK_TRUE;
         const bool range_ok = props.limits.maxUniformBufferRange >= 65536u &&
